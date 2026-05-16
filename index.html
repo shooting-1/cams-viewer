@@ -1,0 +1,658 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CAMS OMB viewer</title>
+
+<!-- Leaflet -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+
+<!-- typography: scientific/technical pairing, not generic -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+
+<style>
+  :root {
+    --bg:        #0a0f1c;
+    --panel:    rgba(13, 19, 33, 0.88);
+    --panel-2:  rgba(20, 28, 46, 0.92);
+    --line:    rgba(148, 163, 184, 0.18);
+    --line-2:  rgba(148, 163, 184, 0.32);
+    --text:    #e8eef7;
+    --muted:   #94a3b8;
+    --accent:  #38bdf8;
+    --accent-2: #0ea5e9;
+    --warn:    #f59e0b;
+    --danger:  #ef4444;
+    --font-sans: 'IBM Plex Sans', system-ui, sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--font-sans); overflow: hidden; }
+  #map { position: absolute; inset: 0; background: var(--bg); }
+
+  /* leaflet tweaks */
+  .leaflet-container { background: var(--bg); font-family: var(--font-sans); }
+  .leaflet-control-zoom a {
+    background: var(--panel) !important; color: var(--text) !important;
+    border: 0.5px solid var(--line) !important;
+  }
+  .leaflet-control-zoom a:hover { background: var(--panel-2) !important; }
+  .leaflet-control-attribution {
+    background: rgba(10, 15, 28, 0.7) !important;
+    color: var(--muted) !important;
+    font-size: 10px !important;
+    font-family: var(--font-mono);
+  }
+  .leaflet-control-attribution a { color: var(--accent) !important; }
+
+  /* hide the layer during zoom -- redrawn on zoomend */
+  .leaflet-zoom-anim .tbb-canvas { opacity: 0.35; transition: opacity 0.2s; }
+
+  /* --- top bar ---------------------------------------------------------- */
+  .topbar {
+    position: absolute; top: 14px; left: 14px; z-index: 1000;
+    display: flex; align-items: stretch; gap: 1px;
+    background: var(--panel); border: 0.5px solid var(--line);
+    border-radius: 8px; backdrop-filter: blur(10px);
+    overflow: hidden;
+  }
+  .topbar .cell { padding: 10px 14px; display: flex; flex-direction: column; gap: 2px; }
+  .topbar .cell + .cell { border-left: 0.5px solid var(--line); }
+  .topbar .k { font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+  .topbar .v { font-family: var(--font-mono); font-size: 13px; color: var(--text); font-weight: 500; }
+  .topbar .brand { padding: 10px 16px; background: linear-gradient(135deg, #0ea5e9 0%, #0369a1 100%); }
+  .topbar .brand .v { color: #fff; font-family: var(--font-sans); letter-spacing: 0.02em; }
+  .topbar .brand .k { color: rgba(255,255,255,0.7); }
+
+  /* --- channel selector (right) ----------------------------------------- */
+  .channels {
+    position: absolute; top: 14px; right: 14px; z-index: 1000;
+    display: flex; flex-direction: column; gap: 4px;
+    background: var(--panel); border: 0.5px solid var(--line);
+    border-radius: 8px; padding: 8px; backdrop-filter: blur(10px);
+    min-width: 140px;
+    max-height: calc(100vh - 120px); overflow-y: auto;
+  }
+  .channels .label {
+    font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--muted); padding: 2px 6px 6px;
+  }
+  .ch-btn {
+    background: transparent; color: var(--text); border: 0.5px solid transparent;
+    padding: 6px 10px; border-radius: 5px; cursor: pointer;
+    font-family: var(--font-mono); font-size: 12px; font-weight: 500;
+    text-align: left;
+    transition: background 0.12s;
+    white-space: nowrap;
+  }
+  .ch-btn:hover { background: rgba(56, 189, 248, 0.08); }
+  .ch-btn.active {
+    background: rgba(56, 189, 248, 0.15);
+    border-color: var(--accent); color: #fff;
+  }
+
+  /* --- colorbar (LEFT side, below topbar) ------------------------------- */
+  .colorbar {
+    position: absolute; top: 100px; left: 14px; z-index: 1000;
+    background: var(--panel); border: 0.5px solid var(--line);
+    border-radius: 8px; padding: 10px; backdrop-filter: blur(10px);
+    display: flex; align-items: stretch; gap: 8px;
+  }
+  .cb-bar { width: 14px; height: 200px; border-radius: 2px; border: 0.5px solid var(--line-2); }
+  .cb-ticks {
+    display: flex; flex-direction: column; justify-content: space-between;
+    height: 200px;
+    font-family: var(--font-mono); font-size: 10px; color: var(--text);
+  }
+  .cb-foot { writing-mode: vertical-rl; transform: rotate(180deg);
+             font-size: 10px; color: var(--muted); letter-spacing: 0.1em;
+             align-self: center; text-transform: uppercase; }
+
+  /* --- bottom time bar -------------------------------------------------- */
+  .timebar {
+    position: absolute; left: 14px; right: 14px; bottom: 14px; z-index: 1000;
+    background: var(--panel); border: 0.5px solid var(--line);
+    border-radius: 10px; padding: 12px 16px; backdrop-filter: blur(10px);
+    display: flex; align-items: center; gap: 14px;
+  }
+  .play {
+    width: 38px; height: 38px; flex: none; border-radius: 50%;
+    background: var(--accent); color: #06121f; border: none; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    transition: transform 0.1s, background 0.12s;
+  }
+  .play:hover { background: #7dd3fc; }
+  .play:active { transform: scale(0.94); }
+  .play svg { width: 16px; height: 16px; }
+
+  .time-wrap { flex: 1; display: flex; flex-direction: column; gap: 6px; }
+  .time-meta {
+    display: flex; justify-content: space-between;
+    font-family: var(--font-mono); font-size: 11px; color: var(--muted);
+  }
+  .time-meta .now { color: var(--text); font-weight: 500; }
+  .time-meta .now .count { color: var(--accent); margin-left: 8px; }
+
+  .slider {
+    -webkit-appearance: none; appearance: none;
+    width: 100%; height: 22px; background: transparent; cursor: pointer; margin: 0;
+  }
+  .slider::-webkit-slider-runnable-track {
+    height: 4px; background: var(--line-2); border-radius: 2px;
+  }
+  .slider::-moz-range-track {
+    height: 4px; background: var(--line-2); border-radius: 2px; border: none;
+  }
+  .slider::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 16px; height: 16px; border-radius: 50%;
+    background: var(--accent); border: 2px solid var(--bg);
+    margin-top: -6px; cursor: pointer;
+    box-shadow: 0 0 0 1px var(--accent);
+  }
+  .slider::-moz-range-thumb {
+    width: 16px; height: 16px; border-radius: 50%;
+    background: var(--accent); border: 2px solid var(--bg);
+    cursor: pointer; box-shadow: 0 0 0 1px var(--accent);
+  }
+
+  /* tick marks under slider */
+  .ticks { position: relative; height: 6px; }
+  .ticks span {
+    position: absolute; top: 0; width: 1px; height: 4px;
+    background: var(--line-2); transform: translateX(-0.5px);
+  }
+  .ticks span.has-data { background: var(--accent); height: 6px; opacity: 0.55; }
+
+  /* --- cursor readout (bottom-right) ------------------------------------ */
+  .cursor-readout {
+    position: absolute; right: 14px; bottom: 96px; z-index: 999;
+    background: var(--panel); border: 0.5px solid var(--line);
+    border-radius: 6px; padding: 6px 10px;
+    font-family: var(--font-mono); font-size: 11px; color: var(--muted);
+    backdrop-filter: blur(10px); pointer-events: none;
+    opacity: 0; transition: opacity 0.15s;
+  }
+  .cursor-readout.show { opacity: 1; }
+  .cursor-readout .val { color: var(--text); }
+
+  /* --- status messages -------------------------------------------------- */
+  .status {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    z-index: 2000;
+    background: var(--panel-2); border: 0.5px solid var(--line);
+    border-radius: 8px; padding: 16px 20px;
+    font-size: 13px; color: var(--text); max-width: 480px;
+  }
+  .status.error { border-color: var(--danger); color: #fecaca; }
+  .status.error .hint { color: var(--muted); font-size: 11px; margin-top: 8px; font-family: var(--font-mono); }
+
+  .loading-pill {
+    position: absolute; left: 50%; bottom: 96px; transform: translateX(-50%);
+    background: var(--panel); border: 0.5px solid var(--accent);
+    border-radius: 16px; padding: 4px 12px;
+    font-family: var(--font-mono); font-size: 11px; color: var(--accent);
+    backdrop-filter: blur(10px); z-index: 999;
+    opacity: 0; transition: opacity 0.15s;
+  }
+  .loading-pill.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<div id="map"></div>
+
+<div id="status" class="status">Loading manifest…</div>
+
+<div class="topbar" id="topbar" hidden>
+  <div class="cell brand">
+    <div class="k">atmospheric microwave sounder</div>
+    <div class="v">CAMS · OMB</div>
+  </div>
+  <div class="cell">
+    <div class="k">Channel</div>
+    <div class="v" id="meta-ch">—</div>
+  </div>
+  <div class="cell">
+    <div class="k">Time (UTC)</div>
+    <div class="v" id="meta-time">—</div>
+  </div>
+  <div class="cell">
+    <div class="k">Points</div>
+    <div class="v" id="meta-pts">—</div>
+  </div>
+</div>
+
+<div class="channels" id="channels" hidden>
+  <div class="label">Channels (GHz)</div>
+</div>
+
+<div class="colorbar" id="colorbar" hidden>
+  <div class="cb-foot">OMB (K)</div>
+  <div class="cb-bar" id="cb-bar"></div>
+  <div class="cb-ticks" id="cb-ticks"></div>
+</div>
+
+<div class="cursor-readout" id="cursor-readout">
+  <span class="val" id="cr-pos">—</span> · <span class="val" id="cr-tbb">—</span>
+</div>
+
+<div class="loading-pill" id="loading-pill">loading…</div>
+
+<div class="timebar" id="timebar" hidden>
+  <button class="play" id="play" aria-label="Play / pause">
+    <svg viewBox="0 0 24 24" fill="currentColor" id="play-icon"><path d="M8 5v14l11-7z"/></svg>
+  </button>
+  <div class="time-wrap">
+    <div class="time-meta">
+      <span>Time bin</span>
+      <span class="now"><span id="t-now">—</span><span class="count" id="t-count"></span></span>
+    </div>
+    <input type="range" class="slider" id="time" min="0" max="0" value="0" step="1">
+    <div class="ticks" id="ticks"></div>
+  </div>
+</div>
+
+<script>
+// --- CONFIG --------------------------------------------------------------
+const DATA_BASE  = './web_out';                              // where manifest.json lives
+const TILE_URL   = 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
+const TILE_ATTR  = '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · © <a href="https://carto.com/attributions">CARTO</a>';
+const POINT_PX   = 1;                                        // smaller pixels
+const FRAME_MS   = 700;                                      // play step interval
+const FETCH_TIMEOUT_MS = 15000;
+
+// --- channel id -> frequency label (GHz) ---------------------------------
+const CHANNEL_FREQ = {
+  'ch1':  '89',
+  'ch2':  '118.75±0.08',
+  'ch3':  '118.75±0.2',
+  'ch4':  '118.75±0.4',
+  'ch5':  '118.75±0.8',
+  'ch6':  '118.75±1.1',
+  'ch7':  '118.75±1.6',
+  'ch8':  '118.75±2.5',
+  'ch9':  '118.75±3.0',
+  'ch10': '118.75±3.6',
+  'ch11': '118.75±4.3',
+  'ch12': '118.75±4.9',
+  'ch13': '166',
+  'ch14': '183.31±1.0',
+  'ch15': '183.31±1.8',
+  'ch16': '183.31±3.0',
+  'ch17': '183.31±4.5',
+  'ch18': '183.31±7.0',
+};
+function chLabel(ch) {
+  if (!ch) return '—';
+  return CHANNEL_FREQ[ch.id] ? CHANNEL_FREQ[ch.id] : ch.name;
+}
+
+// --- jet colormap --------------------------------------------------------
+function jet(t) {
+  t = t < 0 ? 0 : (t > 1 ? 1 : t);
+  const r = Math.max(0, Math.min(1, 1.5 - Math.abs(4 * t - 3)));
+  const g = Math.max(0, Math.min(1, 1.5 - Math.abs(4 * t - 2)));
+  const b = Math.max(0, Math.min(1, 1.5 - Math.abs(4 * t - 1)));
+  return [(r * 255) | 0, (g * 255) | 0, (b * 255) | 0];
+}
+const LUT = new Uint8Array(256 * 4);
+for (let i = 0; i < 256; i++) {
+  const [r, g, b] = jet(i / 255);
+  LUT[i * 4 + 0] = r;
+  LUT[i * 4 + 1] = g;
+  LUT[i * 4 + 2] = b;
+  LUT[i * 4 + 3] = 220;
+}
+
+// --- state ---------------------------------------------------------------
+const state = {
+  manifest: null,
+  activeCh: null,
+  activeT:  0,
+  playing:  false,
+  playTimer: null,
+  cache: new Map(),
+};
+
+// --- leaflet map + Carto Dark Matter basemap -----------------------------
+const map = L.map('map', {
+  worldCopyJump: false,
+  zoomControl: true,
+  preferCanvas: true,
+}).setView([15, 110], 2);
+
+L.tileLayer(TILE_URL, {
+  attribution: TILE_ATTR,
+  subdomains: 'abcd',
+  maxZoom: 8,
+  detectRetina: true,
+}).addTo(map);
+
+// --- custom canvas layer for tbb points ----------------------------------
+const TbbLayer = L.Layer.extend({
+  onAdd(map) {
+    this._map = map;
+    const c = this._canvas = L.DomUtil.create('canvas', 'tbb-canvas leaflet-zoom-hide');
+    c.style.pointerEvents = 'none';
+    const sz = map.getSize();
+    c.width = sz.x; c.height = sz.y;
+    map.getPanes().overlayPane.appendChild(c);
+
+    map.on('moveend zoomend viewreset resize', this._reset, this);
+    this._reset();
+  },
+  onRemove(map) {
+    L.DomUtil.remove(this._canvas);
+    map.off('moveend zoomend viewreset resize', this._reset, this);
+  },
+  setData(packed, range) { this._packed = packed; this._range = range; this._reset(); },
+  clear()                { this._packed = null; this._reset(); },
+
+  _reset() {
+    if (!this._map) return;
+    const map = this._map;
+    const sz = map.getSize();
+    const c = this._canvas;
+    if (c.width !== sz.x)   c.width  = sz.x;
+    if (c.height !== sz.y)  c.height = sz.y;
+    L.DomUtil.setPosition(c, map.containerPointToLayerPoint([0, 0]));
+    this._draw();
+  },
+
+  _draw() {
+    const c = this._canvas;
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, c.width, c.height);
+    if (!this._packed || !this._range) return;
+
+    const pts = this._packed;
+    const [tmin, tmax] = this._range;
+    const span = (tmax - tmin) || 1;
+
+    const half = POINT_PX / 2;
+    const map = this._map;
+    const bounds = map.getBounds();
+    const south = bounds.getSouth();
+    const north = bounds.getNorth();
+    const wests = [bounds.getWest()];
+    const eastsLimit = bounds.getEast();
+
+    for (let i = 0; i < pts.length; i += 3) {
+      const lat = pts[i + 1];
+      if (lat < south || lat > north) continue;
+
+      const tbb = pts[i + 2];
+      let nt = (tbb - tmin) / span;
+      if (nt < 0) nt = 0; else if (nt > 1) nt = 1;
+      const ci = (nt * 255) | 0;
+      const r = LUT[ci * 4],
+            g = LUT[ci * 4 + 1],
+            b = LUT[ci * 4 + 2];
+      ctx.fillStyle = 'rgba(' + r + ',' + g + ',' + b + ',0.86)';
+
+      const lon = pts[i];
+      for (let w = -1; w <= 1; w++) {
+        const wlon = lon + w * 360;
+        if (wlon < wests[0] - 1 || wlon > eastsLimit + 1) continue;
+        const p = map.latLngToContainerPoint([lat, wlon]);
+        if (p.x < -2 || p.x > c.width + 2 || p.y < -2 || p.y > c.height + 2) continue;
+        ctx.fillRect(p.x - half, p.y - half, POINT_PX, POINT_PX);
+      }
+    }
+  },
+});
+
+const tbbLayer = new TbbLayer();
+tbbLayer.addTo(map);
+
+// --- fetching binary data ------------------------------------------------
+async function loadBin(safeId, tIdx) {
+  const key = safeId + '/' + tIdx;
+  if (state.cache.has(key)) return state.cache.get(key);
+
+  const ch = state.manifest.channels.find(c => c.safe_id === safeId);
+  if (!ch || !ch.counts[tIdx]) {
+    state.cache.set(key, 'empty');
+    return 'empty';
+  }
+
+  showLoading(true);
+  const url = DATA_BASE + '/data/ch_' + safeId + '_t_' + String(tIdx).padStart(3, '0') + '.bin';
+  try {
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+    const resp = await fetch(url, { signal: ctrl.signal });
+    clearTimeout(tid);
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const buf = await resp.arrayBuffer();
+    const arr = new Float32Array(buf);
+    state.cache.set(key, arr);
+    return arr;
+  } catch (err) {
+    console.error('failed to fetch', url, err);
+    state.cache.set(key, 'error');
+    return 'error';
+  } finally {
+    showLoading(false);
+  }
+}
+
+// --- UI render -----------------------------------------------------------
+function renderChannels() {
+  const div = document.getElementById('channels');
+  div.querySelectorAll('.ch-btn').forEach(el => el.remove());
+  state.manifest.channels.forEach(c => {
+    const btn = document.createElement('button');
+    btn.className = 'ch-btn' + (c.safe_id === state.activeCh ? ' active' : '');
+    btn.textContent = chLabel(c);
+    btn.onclick = () => selectChannel(c.safe_id);
+    div.appendChild(btn);
+  });
+}
+
+function renderColorbar() {
+  const ch = currentChannel();
+  if (!ch) return;
+  const bar = document.getElementById('cb-bar');
+  const stops = [];
+  for (let i = 0; i <= 10; i++) {
+    const [r, g, b] = jet(i / 10);
+    stops.push('rgb(' + r + ',' + g + ',' + b + ') ' + (i * 10) + '%');
+  }
+  bar.style.background = 'linear-gradient(to top, ' + stops.join(',') + ')';
+
+  const ticks = document.getElementById('cb-ticks');
+  ticks.innerHTML = '';
+  for (let i = 4; i >= 0; i--) {
+    const v = ch.tbb_min + (ch.tbb_max - ch.tbb_min) * i / 4;
+    const span = document.createElement('span');
+    span.textContent = Math.round(v);
+    ticks.appendChild(span);
+  }
+}
+
+function renderTimebar() {
+  const m = state.manifest;
+  const slider = document.getElementById('time');
+  slider.max = m.times.length - 1;
+  slider.value = state.activeT;
+
+  const ticks = document.getElementById('ticks');
+  ticks.innerHTML = '';
+  const ch = currentChannel();
+  const n = m.times.length;
+  for (let i = 0; i < n; i++) {
+    const s = document.createElement('span');
+    s.style.left = (i / Math.max(1, n - 1) * 100) + '%';
+    if (ch && ch.counts[i] > 0) s.className = 'has-data';
+    ticks.appendChild(s);
+  }
+  updateMeta();
+}
+
+function updateMeta() {
+  const m = state.manifest;
+  const ch = currentChannel();
+  document.getElementById('meta-ch').textContent = chLabel(ch);
+  document.getElementById('meta-time').textContent = formatTime(m.times[state.activeT]);
+  const count = ch ? ch.counts[state.activeT] : 0;
+  document.getElementById('meta-pts').textContent = count.toLocaleString();
+  document.getElementById('t-now').textContent = formatTime(m.times[state.activeT]);
+  document.getElementById('t-count').textContent = '· ' + count.toLocaleString() + ' pts';
+}
+
+// --- selection / animation ----------------------------------------------
+function currentChannel() {
+  return state.manifest && state.manifest.channels.find(c => c.safe_id === state.activeCh);
+}
+
+async function selectChannel(safeId) {
+  state.activeCh = safeId;
+  document.querySelectorAll('.ch-btn').forEach((el, i) => {
+    el.classList.toggle('active', state.manifest.channels[i].safe_id === safeId);
+  });
+  renderColorbar();
+  renderTimebar();
+  await refreshLayer();
+}
+
+async function selectTime(idx) {
+  state.activeT = idx;
+  document.getElementById('time').value = idx;
+  updateMeta();
+  await refreshLayer();
+}
+
+async function refreshLayer() {
+  const ch = currentChannel();
+  if (!ch) return;
+  const data = await loadBin(ch.safe_id, state.activeT);
+  if (data === 'empty' || data === 'error' || !(data instanceof Float32Array)) {
+    tbbLayer.clear();
+    return;
+  }
+  tbbLayer.setData(data, [ch.tbb_min, ch.tbb_max]);
+}
+
+// --- play loop -----------------------------------------------------------
+function togglePlay() {
+  state.playing = !state.playing;
+  const icon = document.getElementById('play-icon');
+  icon.innerHTML = state.playing
+    ? '<path d="M6 5h4v14H6zM14 5h4v14h-4z"/>'
+    : '<path d="M8 5v14l11-7z"/>';
+  if (state.playing) {
+    state.playTimer = setInterval(async () => {
+      const n = state.manifest.times.length;
+      let next = (state.activeT + 1) % n;
+      const ch = currentChannel();
+      let guard = 0;
+      while (ch && ch.counts[next] === 0 && guard < n) {
+        next = (next + 1) % n;
+        guard++;
+      }
+      await selectTime(next);
+    }, FRAME_MS);
+  } else if (state.playTimer) {
+    clearInterval(state.playTimer);
+    state.playTimer = null;
+  }
+}
+
+// --- cursor readout ------------------------------------------------------
+const readout = document.getElementById('cursor-readout');
+const crPos = document.getElementById('cr-pos');
+const crTbb = document.getElementById('cr-tbb');
+let readoutTimer = null;
+
+map.on('mousemove', e => {
+  const lat = e.latlng.lat.toFixed(2);
+  const lon = (((e.latlng.lng + 180) % 360 + 360) % 360 - 180).toFixed(2);
+  crPos.textContent = lat + '°, ' + lon + '°';
+
+  const data = state.cache.get(state.activeCh + '/' + state.activeT);
+  if (data instanceof Float32Array) {
+    const target = e.containerPoint;
+    let bestD = 1e9, bestT = NaN;
+    for (let i = 0; i < data.length; i += 3) {
+      const p = map.latLngToContainerPoint([data[i + 1], data[i]]);
+      const dx = p.x - target.x, dy = p.y - target.y;
+      const d = dx * dx + dy * dy;
+      if (d < bestD) { bestD = d; bestT = data[i + 2]; }
+    }
+    crTbb.textContent = (bestD < 25 * 25 && isFinite(bestT))
+      ? bestT.toFixed(1) + ' K'
+      : '—';
+  } else {
+    crTbb.textContent = '—';
+  }
+
+  readout.classList.add('show');
+  clearTimeout(readoutTimer);
+  readoutTimer = setTimeout(() => readout.classList.remove('show'), 1500);
+});
+
+// --- utilities -----------------------------------------------------------
+function formatTime(iso) {
+  return iso ? iso.replace('T', ' ').replace('Z', ' Z') : '—';
+}
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, ch =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+}
+function showLoading(b) {
+  document.getElementById('loading-pill').classList.toggle('show', b);
+}
+
+// --- slider / play bindings ---------------------------------------------
+document.getElementById('time').addEventListener('input', e => {
+  selectTime(parseInt(e.target.value, 10));
+});
+document.getElementById('play').addEventListener('click', togglePlay);
+
+// --- boot ----------------------------------------------------------------
+(async function init() {
+  const statusEl = document.getElementById('status');
+  try {
+    const resp = await fetch(DATA_BASE + '/manifest.json');
+    if (!resp.ok) throw new Error('HTTP ' + resp.status + ' on manifest.json');
+    state.manifest = await resp.json();
+    if (!state.manifest.channels || !state.manifest.channels.length) {
+      throw new Error('manifest has no channels');
+    }
+    state.activeCh = state.manifest.channels[0].safe_id;
+    state.activeT = 0;
+    const ch0 = state.manifest.channels[0];
+    const firstWithData = ch0.counts.findIndex(c => c > 0);
+    if (firstWithData >= 0) state.activeT = firstWithData;
+
+    document.getElementById('topbar').hidden = false;
+    document.getElementById('channels').hidden = false;
+    document.getElementById('colorbar').hidden = false;
+    document.getElementById('timebar').hidden = false;
+    statusEl.style.display = 'none';
+
+    renderChannels();
+    renderColorbar();
+    renderTimebar();
+    await refreshLayer();
+  } catch (err) {
+    statusEl.classList.add('error');
+    statusEl.innerHTML =
+      '<div><b>Could not load data.</b></div>' +
+      '<div class="hint">' + escapeHtml(err.message) + '</div>' +
+      '<div class="hint">Expected ' + DATA_BASE + '/manifest.json. ' +
+      'Did you run pkl_to_web.py and start a local HTTP server in this folder?</div>';
+    console.error(err);
+  }
+})();
+</script>
+</body>
+</html>
